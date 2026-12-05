@@ -54,11 +54,14 @@ def reviewed_mark(meta, cls="reviewed"):
     nice = datetime.date.fromisoformat(d).strftime("%B %-d, %Y")
     return f'<span class="{cls}" title="Read and approved by Fr. John on {nice}">{REVIEWED}</span>'
 
-def add_review(body, meta):
+def add_review(body, meta, slug=""):
     mark = reviewed_mark(meta)
     if not mark:
         return body
-    line = f'<p class="review-line">{mark} <a class="review-how" href="/how-this-site-is-made" target="_blank" rel="noopener">How this site is made</a></p>'
+    # The reader does not mean to leave the page, only to learn how the site is made (Fr. John, 30 Nov) --
+    # except on that page itself, where the link goes nowhere.
+    tab = "" if slug == "how-this-site-is-made" else ' target="_blank" rel="noopener"'
+    line = f'<p class="review-line">{mark} <a class="review-how" href="/how-this-site-is-made"{tab}>How this site is made</a></p>'
     if '<p class="crumbs">' in body:
         return re.sub(r'(<p class="crumbs">.*?</p>)', lambda m: m.group(1) + "\n" + line, body, count=1, flags=re.S)
     return re.sub(r'(</section>\s*<div class="wrap[^"]*">)', lambda m: m.group(1) + "\n" + line, body, count=1)
@@ -131,19 +134,39 @@ def _walk(html, fn):
 def _sref(slug, ch, text):
     return f'<a class="sref" href="https://bible.usccb.org/bible/{slug}/{ch}" target="_blank" rel="noopener">{text}</a>'
 
-def new_tab_links(html):
-    """Every link in a page's main body opens in a new tab (Fr. John, Oct 26), except the breadcrumbs,
-    links within the page and mail links. Navigation and footer are built separately and keep the same tab."""
+def new_tab_links(html, slug=""):
+    """The link rule (Fr. John, 4 Dec 2026, replacing the rule of 26 Oct).
+
+    NEW TAB: every external link, and every link in the body that takes the reader off this page.
+    SAME TAB: the navigation, the footer, the breadcrumbs, the Continue cards and anything else
+    built as a card, any anchor that only moves within this page, and mail links. The reader who
+    clicks a card means to go there; the reader who clicks a reference in the prose does not."""
+    def same_tab(attrs):
+        return '<a ' + re.sub(r'\s*target="[^"]*"|\s*rel="noopener[^"]*"', "", attrs) + '>'
+
     def fix(m):
-        tag, href = m.group(0), m.group(1)
-        if "target=" in tag or href.startswith(("#", "mailto:")):
+        tag, attrs, href = m.group(0), m.group(1), m.group(2)
+        same_page = href.startswith("#") or href.split("#")[0].strip("/") == slug
+        if 'class="card' in attrs or href.startswith("mailto:") or same_page:
+            return same_tab(attrs)
+        if "target=" in attrs:
             return tag
         return tag[:-1] + ' target="_blank" rel="noopener">'
+
+    link = re.compile(r'<a ([^>]*?href="([^"]*)"[^>]*)>')
     parts = re.split(r'(<p class="crumbs">.*?</p>)', html, maxsplit=1, flags=re.S)
-    return "".join(p if p.startswith('<p class="crumbs">') else re.sub(r'<a [^>]*?href="([^"]*)"[^>]*>', fix, p)
+    # The breadcrumbs are navigation: whatever the source says, they stay in this tab.
+    return "".join(link.sub(lambda m: same_tab(m.group(1)), p) if p.startswith('<p class="crumbs">')
+                   else link.sub(fix, p)
                    for p in parts)
 
 def link_scripture(html):
+    # The breadcrumbs are navigation, not prose: a crumb reading "Revelation 17" is the page's name,
+    # not a citation, and must not become a link to the USCCB (found 4 Dec 2026).
+    parts = re.split(r'(<p class="crumbs">.*?</p>)', html, maxsplit=1, flags=re.S)
+    if len(parts) > 1:
+        return "".join(p if p.startswith('<p class="crumbs">') else link_scripture(p) for p in parts)
+
     def fn(part):
         part = REF_ABBR.sub(lambda m: _sref(f"{m.group(1)}thessalonians", m.group(2), m.group(0)), part)
         # skip text already turned into a link above
@@ -318,7 +341,7 @@ def main():
         text = f.read_text()
         m = re.match(r"<!--(\{.*?\})-->\n", text, re.S)
         meta, body = json.loads(m.group(1)), text[m.end():]
-        body = add_review(new_tab_links(link_catechism(link_scripture(body.replace("<!--EMAIL-->", email_html())))), meta)
+        body = add_review(new_tab_links(link_catechism(link_scripture(body.replace("<!--EMAIL-->", email_html()))), f.stem), meta, f.stem)
         html = page(f.stem, meta, body)
         (DIST / f"{f.stem}.html").write_text(html)
         (PREV / f"{f.stem}.html").write_text(to_preview(html))
